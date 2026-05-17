@@ -308,7 +308,9 @@ def yt_download_sync(
         "quiet": True,
         "no_warnings": True,
         "restrictfilenames": True,
-        "socket_timeout": 30,
+        "socket_timeout": 120,
+        "retries": 3,
+        "fragment_retries": 3,
     }
     if fetch_subs:
         ydl_opts.update({
@@ -316,6 +318,10 @@ def yt_download_sync(
             "writeautomaticsub": True,
             "subtitleslangs": list(sub_langs) if sub_langs else ["all"],
             "subtitlesformat": "vtt",
+            # YouTube's subtitle endpoint is prone to 429 rate-limiting;
+            # retry and continue rather than failing the whole ingest.
+            "extractor_retries": 5,
+            "ignoreerrors": True,
         })
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -454,11 +460,13 @@ async def ingest_pipeline(
                 "-ar", "16000", "-ac", "1", audio_path, "-y",
             ])
             if p.returncode != 0:
-                raise Exception(stderr.decode(errors="replace")[:500])
+                msg = (stderr.decode(errors="replace") or f"ffmpeg returned exit code {p.returncode}").strip()[:500]
+                raise Exception(msg)
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            yield prep_event("error", stage="extract", error=str(e)[:300])
+            msg = str(e) or f"{type(e).__name__} during audio extraction"
+            yield prep_event("error", stage="extract", error=msg[:300])
             return
 
         try:

@@ -226,9 +226,15 @@ def _load_model_sync():
 
         try:
             if device == "cuda":
-                _set_loading("compiling", "Compiling model (torch.compile)…")
-                _model.llm = torch.compile(_model.llm, mode="reduce-overhead")
-                logger.info("torch.compile applied.")
+                # On Windows Triton is not available — torch.compile may
+                # succeed silently but crash at inference with OOM-like errors.
+                import importlib.util
+                if importlib.util.find_spec("triton") is None:
+                    logger.info("torch.compile skipped: triton not available on this platform")
+                else:
+                    _set_loading("compiling", "Compiling model (torch.compile)…")
+                    _model.llm = torch.compile(_model.llm, mode="reduce-overhead")
+                    logger.info("torch.compile applied.")
         except Exception as e:
             logger.info("torch.compile skipped: %s", e)
 
