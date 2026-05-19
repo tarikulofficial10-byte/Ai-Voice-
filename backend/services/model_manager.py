@@ -277,6 +277,10 @@ def _load_model_sync():
 
     lid = register_listener(_on_hf_progress)
     try:
+        # Force offline mode so no sub-component accidentally hits the network.
+        _prev_hf_offline = os.environ.get("HF_HUB_OFFLINE")
+        os.environ["HF_HUB_OFFLINE"] = "1"
+
         _set_loading("importing", "Importing PyTorch & OmniVoice runtime…")
         logger.info("Importing PyTorch & OmniVoice runtime…")
         torch = _lazy_torch()
@@ -293,15 +297,18 @@ def _load_model_sync():
             logger.info("Skipping PyTorch Whisper preload; ASR will load on demand.")
         _model = OmniVoice.from_pretrained(
             checkpoint, device_map=device, dtype=torch.float16, load_asr=preload_asr,
+            local_files_only=True,
         )
 
-        try:
-            if device == "cuda":
+        if device == "cuda" and not os.environ.get("TORCH_COMPILE_DISABLE"):
+            try:
                 _set_loading("compiling", "Compiling model (torch.compile)…")
                 _model.llm = torch.compile(_model.llm, mode="reduce-overhead")
                 logger.info("torch.compile applied.")
-        except Exception as e:
-            logger.info("torch.compile skipped: %s", e)
+            except Exception as e:
+                logger.info("torch.compile skipped: %s", e)
+        elif os.environ.get("TORCH_COMPILE_DISABLE"):
+            logger.info("torch.compile disabled by TORCH_COMPILE_DISABLE env var.")
 
         _set_loading("ready", "Model ready", progress=100)
         logger.info("OmniVoice model loaded successfully.")
@@ -312,6 +319,10 @@ def _load_model_sync():
         logger.error("Model loading failed: %s", err_msg)
         raise
     finally:
+        if _prev_hf_offline is None:
+            os.environ.pop("HF_HUB_OFFLINE", None)
+        else:
+            os.environ["HF_HUB_OFFLINE"] = _prev_hf_offline
         unregister_listener(lid)
 
 async def get_model():
@@ -323,7 +334,7 @@ async def get_model():
     async with _model_lock:
         if model is None:
             loop = asyncio.get_running_loop()
-            model = await loop.run_in_executor(_gpu_pool, _load_model_sync)
+            model = await loop.run_in_executor(_get_gpu_pool(), _load_model_sync)
     return model
 
 
